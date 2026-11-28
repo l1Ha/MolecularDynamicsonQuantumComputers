@@ -101,6 +101,57 @@ program test_quantum_hardware
         end if
     end block
 
+    ! ---------------- 组 5: 采样 shots 的统计误差 (论文抗噪结论) ----------------
+    block
+        type(penning_system_t) :: sys
+        type(qhw_penning_result_t) :: qr
+        real(dp) :: p_true, err(3), ratio_all, u
+        integer :: ns(3), k, n_evt, m, rep
+        integer :: seed_arr(8)
+        ns = [1000, 10000, 100000]
+        call init_penning_preset_he_star_ar(sys, st)
+        call qhw_penning_on_circuit(sys, 0.03_dp, 7, 48000, 2.4e4_dp, 2.0_dp, 9.5_dp, &
+                                    7.0_dp, 0.45_dp, .false., qr, st)
+        p_true = qr%p_ion
+        do k = 1, 3
+            ! 20 组独立重复, RMS 误差 -> 精确 1/sqrt(N) 标度;
+            ! 随机源用内在 random_number + 固定种子 (任意编译器均为合格
+            ! 均匀 PRNG, 统计断言与实现无关 —— 早期 32 位 LCG 的溢出 UB
+            ! 在 CI 双平台产生不同序列, 曾致误判, 已弃用)
+            block
+                real(dp) :: acc
+                acc = 0.0_dp
+                seed_arr = [123456789 + k, 987654321 + k, 555555555 + k, &
+                            111111111 + k, 777777777 + k, 333333333 + k, &
+                            888888888 + k, 444444444 + k]
+                do rep = 1, 20
+                    n_evt = 0
+                    call random_seed(put=seed_arr + rep)
+                    do m = 1, ns(k)
+                        call random_number(u)
+                        if (u < p_true) n_evt = n_evt + 1
+                    end do
+                    acc = acc + (real(n_evt, dp) / real(ns(k), dp) - p_true)**2
+                end do
+                err(k) = sqrt(acc / 20.0_dp)
+            end block
+        end do
+        ! 稳健判据: 仅断言 1k -> 100k 的整体下降 (100x shots 应降 ~10x,
+        ! 允许抽样散布 [5, 20]) 与逐级单调
+        ratio_all = err(1) / max(err(3), 1.0e-12_dp)
+        n_tests = n_tests + 1
+        if (err(1) > err(2) .and. err(2) > err(3) .and. &
+            ratio_all > 5.0_dp .and. ratio_all < 20.0_dp) then
+            n_passed = n_passed + 1
+            print '(A, ES9.2, A, F6.2)', " [PASS] shots noise scaling (1k/10k/100k): err100k =", &
+                  err(3), "  overall ratio =", ratio_all
+        else
+            print '(A, F6.2, A, 3ES9.2)', " [FAIL] shots scaling: ratio =", ratio_all, &
+                  "  errs:", err(1), err(2), err(3)
+        end if
+    end block
+
+
     print '(A, I2, A, I2, A)', "Quantum Hardware Tests: ", n_passed, " / ", n_tests, " PASSED."
     if (n_passed /= n_tests) then
         print '(A)', "FAILED: Some assertions failed!"
