@@ -23,6 +23,7 @@ module mod_quantum_hardware
 
     public :: qhw_penning_result_t
     public :: qhw_penning_on_circuit
+    public :: qhw_complex_potential_circuit
 
     !> \brief 量子电路模拟结果 (潘宁电离)
     type, public :: qhw_penning_result_t
@@ -174,6 +175,92 @@ contains
         deallocate (v_au, gam_au, kin, amp, abs_g)
         stat = 0
     end subroutine qhw_penning_on_circuit
+
+
+    !> \brief 通用复势量子电路 (泛化核): 任意 V(R) - i*Gamma(R)/2 的
+    !>        分裂算符 + 膨胀后选择传播, 输出 C(t) 自相关序列与存活概率。
+    !>        潘宁电离 (qhw_penning_on_circuit) 与光解离 (sigma(E)) 均为
+    !>        其特例 —— 消除同构电路的多处复制。
+    !> \param[in] v_au(n) 实势能 (a.u.), gam_au(n) 衰减宽度 Gamma (a.u.)
+    !> \param[in] psi0(n) 初态 (已归一)
+    !> \param[in] dr_a0 网格间距 (Bohr, 仅动能谱用)
+    !> \param[out] c_series(n_steps) C(s*dt) = <psi0|psi_renorm(s)>
+    !>             (Hadamard test 读出的态矢精确值; 未请求时不分配)
+    subroutine qhw_complex_potential_circuit(v_au, gam_au, psi0, dr_a0, &
+                                             n_steps, t_total_eff, c_series, &
+                                             p_surv, stat)
+        real(dp), intent(in) :: v_au(:), gam_au(:), dr_a0
+        complex(dp), intent(in) :: psi0(:)
+        integer, intent(in) :: n_steps
+        real(dp), intent(in) :: t_total_eff
+        complex(dp), allocatable, intent(out), optional :: c_series(:)
+        real(dp), intent(out), optional :: p_surv
+        integer, intent(out) :: stat
+
+        complex(dp), allocatable :: psi(:), spec(:)
+        real(dp), allocatable :: kin(:), amp(:)
+        real(dp) :: dt, nrm2, surv
+        integer :: n, i, s
+
+        stat = 0
+        surv = 1.0_dp
+        n = size(psi0)
+        dt = t_total_eff / real(max(n_steps, 1), dp)
+        allocate (psi(n), spec(n), kin(n), amp(n))
+        psi = psi0
+        do i = 1, n
+            if (i <= n / 2) then
+                kin(i) = 2.0_dp * PI * real(i - 1, dp) / (real(n, dp) * dr_a0)
+            else
+                kin(i) = 2.0_dp * PI * real(i - 1 - n, dp) / (real(n, dp) * dr_a0)
+            end if
+            kin(i) = kin(i)**2 / 2.0_dp          ! mu = 1 (调用方已折算)
+        end do
+        amp = sqrt(exp(-gam_au * dt))
+        if (present(c_series)) then
+            if (allocated(c_series)) deallocate (c_series)
+            allocate (c_series(max(n_steps, 1)))
+            c_series = cmplx(1.0_dp, 0.0_dp, kind=dp)
+        end if
+        do s = 1, max(n_steps, 1)
+            !$acc parallel loop
+            do i = 1, n
+                psi(i) = psi(i) * cmplx(cos(0.5_dp * v_au(i) * dt), &
+                                       -sin(0.5_dp * v_au(i) * dt), kind=dp)
+            end do
+            !$acc end parallel loop
+            spec = psi
+            call fft_complex(spec)
+            !$acc parallel loop
+            do i = 1, n
+                spec(i) = spec(i) * cmplx(cos(kin(i) * dt), -sin(kin(i) * dt), kind=dp)
+            end do
+            !$acc end parallel loop
+            call fft_complex_inv(spec)
+            psi = spec
+            !$acc parallel loop
+            do i = 1, n
+                psi(i) = psi(i) * cmplx(cos(0.5_dp * v_au(i) * dt), &
+                                       -sin(0.5_dp * v_au(i) * dt), kind=dp)
+            end do
+            !$acc end parallel loop
+            !$acc parallel loop
+            do i = 1, n
+                psi(i) = psi(i) * amp(i)
+            end do
+            !$acc end parallel loop
+            nrm2 = real(sum(abs(psi)**2), dp)
+            surv = surv * nrm2
+            if (present(c_series)) c_series(s) = sum(conjg(psi0) * psi)
+            if (nrm2 > 1.0e-300_dp) then
+                psi = psi / sqrt(nrm2)
+            else
+                psi = cmplx(0.0_dp, 0.0_dp, kind=dp)
+            end if
+        end do
+        if (present(p_surv)) p_surv = surv
+        deallocate (psi, spec, kin, amp)
+    end subroutine qhw_complex_potential_circuit
 
     !> \brief 复数基 2 FFT (迭代 Cooley-Tukey: 比特反序 + 蝶形, 长度 2^n)
     subroutine fft_complex(v)

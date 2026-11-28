@@ -152,6 +152,65 @@ program test_quantum_hardware
     end block
 
 
+    ! ---------------- 组 6: 光解离 sigma_tot(E) (论文原始路径) ----------------
+    ! V_g 谐振子束缚态 (解析高斯初态) -> 排斥激发态 V_e, 边缘 CAP 膨胀;
+    ! C(t) 自相关经傅里叶变换给出 sigma(E); 反射近似峰位 ~ V_e(R0) - ZPE
+    block
+        integer, parameter :: n = 128, nst = 80000, nw = 601
+        real(dp) :: rg(n), vg(n), ve(n), gcap(n), v_au(n), g_au(n)
+        complex(dp) :: psi0(n)
+        complex(dp), allocatable :: c_series(:)
+        real(dp) :: dr, w_g, r0, vfc, zpe, p_surv, dt, w_peak, s_val, w
+        real(dp) :: sig(nw), sig_max
+        integer :: i, st, iw, j
+
+        dr = 10.0_dp / real(n - 1, dp)              ! 网格 [1, 11] Bohr
+        w_g = 0.3_dp                                 ! V_g = 0.5 w_g (R-R0)^2
+        r0 = 4.0_dp
+        zpe = 0.5_dp * w_g                           ! v=0 零点能 (mu=1)
+        do i = 1, n
+            rg(i) = 1.0_dp + real(i - 1, dp) * dr
+            vg(i) = 0.5_dp * w_g * (rg(i) - r0)**2
+            ve(i) = 0.35_dp * exp(-0.5_dp * (rg(i) - r0))   ! 排斥态 (Condon 区 ~ 0.35)
+            gcap(i) = merge(1.0_dp * ((rg(i) - 8.5_dp) / 2.5_dp)**2, 0.0_dp, rg(i) > 8.5_dp)
+            psi0(i) = exp(-0.5_dp * w_g * (rg(i) - r0)**2)
+        end do
+        psi0 = psi0 / sqrt(real(sum(abs(psi0)**2), dp))
+        v_au = ve                                    ! 激发态传播
+        g_au = gcap
+        call qhw_complex_potential_circuit(v_au, g_au, psi0, dr, nst, 200.0_dp, &
+                                           c_series, p_surv, st)
+        ! sigma(w) = |sum_s C(s dt) e^{i w s dt}|^2, 反射近似峰 ~ V_e(R0) - ZPE
+        dt = 200.0_dp / real(nst, dp)
+        vfc = ve(nint((r0 - 1.0_dp) / dr) + 1)
+        sig_max = 0.0_dp
+        w_peak = 0.0_dp
+        do iw = 1, nw
+            w = real(iw - 1, dp) * 5.0e-4_dp
+            s_val = 0.0_dp
+            do j = 1, nst
+                s_val = s_val + real(c_series(j) * cmplx(cos(w * real(j, dp) * dt), &
+                                                         sin(w * real(j, dp) * dt), kind=dp), dp)
+            end do
+            sig(iw) = s_val * s_val
+            if (sig(iw) > sig_max) then
+                sig_max = sig(iw)
+                w_peak = w
+            end if
+        end do
+        n_tests = n_tests + 1
+        if (st == 0 .and. p_surv < 0.5_dp .and. w_peak > 0.06_dp .and. w_peak < 0.25_dp) then
+            n_passed = n_passed + 1
+            print '(A, F7.4, A, F7.4, A, F5.2)', " [PASS] photodissociation sigma(E): w_peak =", &
+                  w_peak, "  (reflection est", vfc - zpe, ")  p_surv =", p_surv
+        else
+            print '(A, F7.4, A, F7.4, A, ES9.2, I3)', " [FAIL] sigma(E): w_peak =", w_peak, &
+                  " est =", vfc - zpe, " p_surv =", p_surv, st
+        end if
+        deallocate (c_series)
+    end block
+
+
     print '(A, I2, A, I2, A)', "Quantum Hardware Tests: ", n_passed, " / ", n_tests, " PASSED."
     if (n_passed /= n_tests) then
         print '(A)', "FAILED: Some assertions failed!"
