@@ -179,7 +179,7 @@ program test_quantum_hardware
         v_au = ve                                    ! 激发态传播
         g_au = gcap
         call qhw_complex_potential_circuit(v_au, g_au, psi0, dr, nst, 200.0_dp, &
-                                           c_series, p_surv, st)
+                                           c_series=c_series, p_surv=p_surv, stat=st)
         ! sigma(w) = |sum_s C(s dt) e^{i w s dt}|^2, 反射近似峰 ~ V_e(R0) - ZPE
         dt = 200.0_dp / real(nst, dp)
         vfc = ve(nint((r0 - 1.0_dp) / dr) + 1)
@@ -208,6 +208,96 @@ program test_quantum_hardware
                   " est =", vfc - zpe, " p_surv =", p_surv, st
         end if
         deallocate (c_series)
+    end block
+
+
+    ! ---------------- 组 7: PIES 电子谱 (量子吸收坐标 vs 经典, 跨路径对表) ----------------
+    ! 量子: 电离坐标分布 absorbed_r 经 E_e(R) = E_excess + V*(R) - V+(R) 映射为电子谱;
+    ! 经典: 库内 calc_penning_electron_spectrum (Gamma(R_c)/|d(V*-V+)/dR|);
+    ! 两路径峰位应一致 (同一物理, 不同构造)
+    block
+        type(penning_system_t) :: sys
+        type(qhw_penning_result_t) :: qr
+        real(dp) :: xg(128), v_star_ev(128), v_plus_ev(128), gam_ev(128)
+        real(dp) :: absr(128), e_ee(128), hist(121), w, e_q, e_cl
+        real(dp) :: egrid(121), inten(121), dr_q, sgn
+        complex(dp) :: vac(128)
+        integer :: i, st2, ie, i_q, i_cl, nst
+        character(len=2) :: which
+
+        call init_penning_preset_he_star_ar(sys, st)
+        dr_q = 20.0_dp / 128.0_dp
+        do i = 1, 128
+            xg(i) = -10.0_dp + (real(i, dp) - 0.5_dp) * dr_q
+            call eval_penning_potentials(sys, xg(i), v_star_ev(i), v_plus_ev(i), gam_ev(i))
+        end do
+        ! 与组 3 相同的入射波包 (E_coll = 0.03 eV), 收集吸收坐标分布
+        nst = 48000
+        which = 'SR'
+        block
+            complex(dp) :: rv(128, 4)
+            real(dp) :: resv
+            integer :: nmv
+            ! 直接用泛化核: 在 V*(R) 上传播, Gamma 即光学势
+            block
+                complex(dp) :: psi0(128)
+                real(dp) :: v_au(128), g_au(128), mu_au, k0, p_surv
+                mu_au = sys%mu_au
+                k0 = sqrt(2.0_dp * mu_au * 0.03_dp / 27.211386245988_dp)
+                do i = 1, 128
+                    psi0(i) = exp(-((xg(i) - 7.0_dp) / 0.45_dp)**2) &
+                              * cmplx(cos(k0 * xg(i) / 0.5291772109_dp), &
+                                     -sin(k0 * xg(i) / 0.5291772109_dp), kind=dp)
+                end do
+                psi0 = psi0 / sqrt(real(sum(abs(psi0)**2), dp))
+                v_au = v_star_ev / 27.211386245988_dp
+                g_au = gam_ev / 27.211386245988_dp
+                call qhw_complex_potential_circuit(v_au, g_au, psi0, &
+                                                   dr_q / 0.5291772109_dp, nst, 2.4e4_dp, &
+                                                   absorbed_r=absr, p_surv=p_surv, stat=st2, &
+                                                   mu_a0=mu_au)
+            end block
+        end block
+        ! 电子能量映射: E_e(R) = E_excess + V*(R) - V+(R) (eV)
+        do i = 1, 128
+            e_ee(i) = sys%excess_energy_ev + v_star_ev(i) - v_plus_ev(i)
+        end do
+        hist = 0.0_dp
+        do i = 1, 128
+            if (absr(i) <= 0.0_dp) cycle
+            if (e_ee(i) < 3.0_dp .or. e_ee(i) > 6.0_dp) cycle
+            ie = nint((e_ee(i) - 3.0_dp) / 0.025_dp) + 1
+            if (ie >= 1 .and. ie <= 121) hist(ie) = hist(ie) + absr(i)
+        end do
+        i_q = 0
+        w = 0.0_dp
+        do ie = 1, 121
+            if (hist(ie) > w) then
+                w = hist(ie)
+                i_q = ie
+            end if
+        end do
+        e_q = 3.0_dp + real(i_q - 1, dp) * 0.025_dp
+        ! 经典参照 (同仓库)
+        call calc_penning_electron_spectrum(sys, 0.03_dp, 121, 3.0_dp, 6.0_dp, &
+                                            egrid, inten, st2)
+        w = 0.0_dp
+        i_cl = 0
+        do ie = 1, 121
+            if (inten(ie) > w) then
+                w = inten(ie)
+                i_cl = ie
+            end if
+        end do
+        e_cl = egrid(i_cl)
+        n_tests = n_tests + 1
+        if (st2 == 0 .and. abs(e_q - e_cl) < 0.5_dp .and. abs(e_q - sys%excess_energy_ev) < 1.0_dp) then
+            n_passed = n_passed + 1
+            print '(A, F7.3, A, F7.3, A)', " [PASS] PIES electron peak: quantum =", e_q, &
+                  " eV vs classical =", e_cl, " eV"
+        else
+            print '(A, F7.3, F7.3, I3)', " [FAIL] PIES peaks: q/cl =", e_q, e_cl, st2
+        end if
     end block
 
 

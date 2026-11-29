@@ -19,7 +19,7 @@
 
 `src/mod_quantum_hardware.f90`：态矢模拟器（无采样噪声）精确复现上述电路，内嵌迭代基-2 Cooley–Tukey FFT；H(e\*(2³S)+Ar 复光学势取自库内已验证的潘宁体系模块。
 
-`tests/test_quantum_hardware.f90` — 6 项验收（全部通过）：
+`tests/test_quantum_hardware.f90` — 7 项验收（全部通过）：
 
 | 断言 | 结果 |
 |---|---|
@@ -29,6 +29,7 @@
 | 资源量级 | 7 qubits + 2 ancilla（含 Hadamard 控制）、128 点网格 |
 | 采样 shots 抗噪（1k/10k/100k，20 组 RMS） | 误差比 10.10（理论 √100 = 10），复现论文"傅里叶变换滤除采样噪声"结论 |
 | 光解离 σ(E)（V_g 束缚态 → V_e 排斥态 + CAP 膨胀） | C(t) 傅里叶峰位 0.152（反射近似估计 0.201，含 1/|V'| 修正前），CAP 全吸收 |
+| PIES 电子谱（量子吸收坐标分布 vs 经典 Γ(R_c)/|d(V*-V+)/dR|） | 量子峰 4.175 eV vs 经典 4.200 eV（Δ=0.025 eV），与主库 4.2347 eV 一致 |
 
 ## 快速开始
 

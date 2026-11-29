@@ -188,25 +188,37 @@ contains
     !>             (Hadamard test 读出的态矢精确值; 未请求时不分配)
     subroutine qhw_complex_potential_circuit(v_au, gam_au, psi0, dr_a0, &
                                              n_steps, t_total_eff, c_series, &
-                                             p_surv, stat)
+                                             absorbed_r, p_surv, stat, mu_a0)
         real(dp), intent(in) :: v_au(:), gam_au(:), dr_a0
         complex(dp), intent(in) :: psi0(:)
         integer, intent(in) :: n_steps
         real(dp), intent(in) :: t_total_eff
+        real(dp), intent(in), optional :: mu_a0    ! 约化质量 (a.u.), 默认 1
         complex(dp), allocatable, intent(out), optional :: c_series(:)
+        real(dp), intent(out), optional :: absorbed_r(:)
         real(dp), intent(out), optional :: p_surv
         integer, intent(out) :: stat
 
         complex(dp), allocatable :: psi(:), spec(:)
         real(dp), allocatable :: kin(:), amp(:)
-        real(dp) :: dt, nrm2, surv
+        real(dp), allocatable :: abs_loc(:)
+        real(dp) :: dt, nrm2, surv, mu_eff
         integer :: n, i, s
 
         stat = 0
         surv = 1.0_dp
         n = size(psi0)
+        if (present(mu_a0)) then
+            mu_eff = mu_a0
+        else
+            mu_eff = 1.0_dp
+        end if
         dt = t_total_eff / real(max(n_steps, 1), dp)
         allocate (psi(n), spec(n), kin(n), amp(n))
+        if (present(absorbed_r)) then
+            allocate (abs_loc(n))
+            abs_loc = 0.0_dp
+        end if
         psi = psi0
         do i = 1, n
             if (i <= n / 2) then
@@ -214,7 +226,7 @@ contains
             else
                 kin(i) = 2.0_dp * PI * real(i - 1 - n, dp) / (real(n, dp) * dr_a0)
             end if
-            kin(i) = kin(i)**2 / 2.0_dp          ! mu = 1 (调用方已折算)
+            kin(i) = kin(i)**2 / (2.0_dp * mu_eff)   ! mu_a0 可选 (默认 1)
         end do
         amp = sqrt(exp(-gam_au * dt))
         if (present(c_series)) then
@@ -244,6 +256,14 @@ contains
                                        -sin(0.5_dp * v_au(i) * dt), kind=dp)
             end do
             !$acc end parallel loop
+            ! 吸收坐标分布 (PIES): 每步每格点的被吸收概率 (1-amp^2)|psi|^2
+            if (present(absorbed_r)) then
+                !$acc parallel loop
+                do i = 1, n
+                    abs_loc(i) = abs_loc(i) + (1.0_dp - amp(i)**2) * abs(psi(i))**2
+                end do
+                !$acc end parallel loop
+            end if
             !$acc parallel loop
             do i = 1, n
                 psi(i) = psi(i) * amp(i)
@@ -258,6 +278,10 @@ contains
                 psi = cmplx(0.0_dp, 0.0_dp, kind=dp)
             end if
         end do
+        if (present(absorbed_r)) then
+            absorbed_r(1:n) = abs_loc(1:n)
+            deallocate (abs_loc)
+        end if
         if (present(p_surv)) p_surv = surv
         deallocate (psi, spec, kin, amp)
     end subroutine qhw_complex_potential_circuit
